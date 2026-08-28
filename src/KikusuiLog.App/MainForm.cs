@@ -1,0 +1,844 @@
+using System.Diagnostics;
+using KikusuiLog.Core;
+
+namespace KikusuiLog.App;
+
+public sealed class MainForm : Form
+{
+    private enum UiState { Disconnected, Connecting, Connected, Recording, Reconnecting }
+
+    // --- 接続 ---
+    private TextBox _txtHost = null!;
+    private NumericUpDown _numPort = null!;
+    private Button _btnConnect = null!;
+    private Button _btnDisconnect = null!;
+    private Label _lblConnDot = null!;
+    private Label _lblConnStatus = null!;
+    private Label _lblDeviceInfo = null!;
+    private CheckBox _chkDemoMode = null!;
+
+    // --- ログ設定 ---
+    private TextBox _txtOutputFolder = null!;
+    private Button _btnBrowse = null!;
+    private TextBox _txtFilePrefix = null!;
+    private Label _lblFilePreview = null!;
+    private ComboBox _cmbInterval = null!;
+    private CheckBox _chkMetaComments = null!;
+    private CheckBox _chkAutoReconnect = null!;
+
+    // --- 数値表示 ---
+    private Label _lblVoltage = null!;
+    private Label _lblCurrent = null!;
+    private Label _lblPower = null!;
+    private Label _lblMode = null!;
+    private Label _lblOutput = null!;
+    private Label _lblAlarm = null!;
+
+    // --- グラフ ---
+    private ComboBox _cmbChartWindow = null!;
+    private CheckBox _chkShowVoltage = null!;
+    private CheckBox _chkShowCurrent = null!;
+    private StripChartControl _chart = null!;
+
+    // --- 操作 ---
+    private Button _btnStart = null!;
+    private Button _btnStop = null!;
+    private Button _btnOpenFolder = null!;
+
+    // --- イベント ---
+    private ListBox _lstEvents = null!;
+
+    // --- ステータスバー ---
+    private ToolStripStatusLabel _statusRecDot = null!;
+    private ToolStripStatusLabel _statusElapsed = null!;
+    private ToolStripStatusLabel _statusRows = null!;
+    private ToolStripStatusLabel _statusErrors = null!;
+    private ToolStripStatusLabel _statusFile = null!;
+
+    private ToolStripMenuItem _menuShowVoltage = null!;
+    private ToolStripMenuItem _menuShowCurrent = null!;
+
+    private readonly System.Windows.Forms.Timer _uiTimer;
+    private readonly LoggingSession _session = new();
+    private IScpiTransport? _probeTransport;
+    private AppSettings _settings = new();
+    private Stopwatch? _sessionStopwatch;
+    private bool _blinkOn;
+    private UiState _state = UiState.Disconnected;
+
+    public MainForm()
+    {
+        Text = "PMX ロガー";
+        MinimumSize = new Size(760, 640);
+        ClientSize = new Size(860, 760);
+        Icon = SystemIcons.Application;
+
+        BuildUi();
+        WireSessionEvents();
+
+        _uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
+        _uiTimer.Tick += UiTimer_Tick;
+        _uiTimer.Start();
+
+        Load += MainForm_Load;
+        FormClosing += MainForm_FormClosing;
+    }
+
+    // ============================================================
+    // UI 構築
+    // ============================================================
+
+    private void BuildUi()
+    {
+        var menuStrip = BuildMenu();
+        Controls.Add(menuStrip);
+        MainMenuStrip = menuStrip;
+
+        var statusStrip = BuildStatusStrip();
+        Controls.Add(statusStrip);
+
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 6,
+            Padding = new Padding(8),
+        };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 65));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
+
+        root.Controls.Add(BuildConnectionGroup(), 0, 0);
+        root.Controls.Add(BuildLogSettingsGroup(), 0, 1);
+        root.Controls.Add(BuildBigNumberPanel(), 0, 2);
+        root.Controls.Add(BuildChartGroup(), 0, 3);
+        root.Controls.Add(BuildButtonsPanel(), 0, 4);
+        root.Controls.Add(BuildEventsGroup(), 0, 5);
+
+        Controls.Add(root);
+        root.BringToFront();
+    }
+
+    private MenuStrip BuildMenu()
+    {
+        var menuStrip = new MenuStrip();
+
+        var fileMenu = new ToolStripMenuItem("ファイル(&F)");
+        var openFolderItem = new ToolStripMenuItem("保存フォルダを開く(&O)");
+        openFolderItem.Click += (_, _) => OpenOutputFolder();
+        var exitItem = new ToolStripMenuItem("終了(&X)");
+        exitItem.Click += (_, _) => Close();
+        fileMenu.DropDownItems.Add(openFolderItem);
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        fileMenu.DropDownItems.Add(exitItem);
+
+        var viewMenu = new ToolStripMenuItem("表示(&V)");
+        foreach (var (label, seconds) in ChartWindowOptions())
+        {
+            var item = new ToolStripMenuItem(label);
+            item.Click += (_, _) => _cmbChartWindow.SelectedItem = label;
+            viewMenu.DropDownItems.Add(item);
+        }
+        viewMenu.DropDownItems.Add(new ToolStripSeparator());
+        _menuShowVoltage = new ToolStripMenuItem("電圧を表示(&1)") { CheckOnClick = true, Checked = true };
+        _menuShowVoltage.Click += (_, _) => _chkShowVoltage.Checked = _menuShowVoltage.Checked;
+        _menuShowCurrent = new ToolStripMenuItem("電流を表示(&2)") { CheckOnClick = true, Checked = true };
+        _menuShowCurrent.Click += (_, _) => _chkShowCurrent.Checked = _menuShowCurrent.Checked;
+        viewMenu.DropDownItems.Add(_menuShowVoltage);
+        viewMenu.DropDownItems.Add(_menuShowCurrent);
+
+        var helpMenu = new ToolStripMenuItem("ヘルプ(&H)");
+        var connectHelpItem = new ToolStripMenuItem("接続のしかた(&C)");
+        connectHelpItem.Click += (_, _) => new ConnectionHelpForm().ShowDialog(this);
+        var aboutItem = new ToolStripMenuItem("バージョン情報(&A)");
+        aboutItem.Click += (_, _) => MessageBox.Show(
+            this, "PMX ロガー 1.0.0\r\nKikusui PMX18-5A 用 LAN データロガー",
+            "バージョン情報", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        helpMenu.DropDownItems.Add(connectHelpItem);
+        helpMenu.DropDownItems.Add(aboutItem);
+
+        menuStrip.Items.Add(fileMenu);
+        menuStrip.Items.Add(viewMenu);
+        menuStrip.Items.Add(helpMenu);
+        return menuStrip;
+    }
+
+    private StatusStrip BuildStatusStrip()
+    {
+        var statusStrip = new StatusStrip();
+        _statusRecDot = new ToolStripStatusLabel("●") { ForeColor = Color.Gray };
+        _statusElapsed = new ToolStripStatusLabel("経過 00:00:00") { BorderSides = ToolStripStatusLabelBorderSides.Left, BorderStyle = Border3DStyle.Etched };
+        _statusRows = new ToolStripStatusLabel("0 行") { BorderSides = ToolStripStatusLabelBorderSides.Left, BorderStyle = Border3DStyle.Etched };
+        _statusErrors = new ToolStripStatusLabel("エラー 0") { BorderSides = ToolStripStatusLabelBorderSides.Left, BorderStyle = Border3DStyle.Etched };
+        _statusFile = new ToolStripStatusLabel(string.Empty) { Spring = true, TextAlign = ContentAlignment.MiddleLeft, BorderSides = ToolStripStatusLabelBorderSides.Left, BorderStyle = Border3DStyle.Etched };
+        statusStrip.Items.Add(new ToolStripStatusLabel("記録中"));
+        statusStrip.Items.Add(_statusRecDot);
+        statusStrip.Items.Add(_statusElapsed);
+        statusStrip.Items.Add(_statusRows);
+        statusStrip.Items.Add(_statusErrors);
+        statusStrip.Items.Add(_statusFile);
+        return statusStrip;
+    }
+
+    private GroupBox BuildConnectionGroup()
+    {
+        var group = new GroupBox { Text = "接続", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8) };
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 6, AutoSize = true };
+        for (var i = 0; i < 6; i++) layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.ColumnStyles[3] = new ColumnStyle(SizeType.Percent, 100);
+
+        layout.Controls.Add(new Label { Text = "IP アドレス", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 4, 0) }, 0, 0);
+        _txtHost = new TextBox { Width = 150 };
+        layout.Controls.Add(_txtHost, 1, 0);
+
+        layout.Controls.Add(new Label { Text = "ポート", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(12, 6, 4, 0) }, 2, 0);
+        _numPort = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = 5025, Width = 70 };
+        layout.Controls.Add(_numPort, 3, 0);
+
+        _btnConnect = new Button { Text = "接続", Width = 90 };
+        _btnConnect.Click += BtnConnect_Click;
+        layout.Controls.Add(_btnConnect, 4, 0);
+
+        _btnDisconnect = new Button { Text = "切断", Width = 90 };
+        _btnDisconnect.Click += BtnDisconnect_Click;
+        layout.Controls.Add(_btnDisconnect, 5, 0);
+
+        var statusLayout = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0, 4, 0, 0) };
+        _lblConnDot = new Label { Text = "●", ForeColor = Color.Gray, AutoSize = true, Margin = new Padding(0, 3, 4, 0) };
+        _lblConnStatus = new Label { Text = "未接続", AutoSize = true, Margin = new Padding(0, 3, 20, 0) };
+        _chkDemoMode = new CheckBox { Text = "デモモード（機器なし）", AutoSize = true, Margin = new Padding(0, 1, 0, 0) };
+        statusLayout.Controls.Add(_lblConnDot);
+        statusLayout.Controls.Add(_lblConnStatus);
+        statusLayout.Controls.Add(_chkDemoMode);
+
+        _lblDeviceInfo = new Label { Text = "機器: -", AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 0) };
+
+        group.Controls.Add(_lblDeviceInfo);
+        group.Controls.Add(statusLayout);
+        group.Controls.Add(layout);
+        return group;
+    }
+
+    private GroupBox BuildLogSettingsGroup()
+    {
+        var group = new GroupBox { Text = "ログ設定", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8) };
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, AutoSize = true };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        layout.Controls.Add(new Label { Text = "保存先", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 4, 0) }, 0, 0);
+        _txtOutputFolder = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 4, 3) };
+        layout.Controls.Add(_txtOutputFolder, 1, 0);
+        _btnBrowse = new Button { Text = "参照...", Width = 80 };
+        _btnBrowse.Click += BtnBrowse_Click;
+        layout.Controls.Add(_btnBrowse, 2, 0);
+
+        layout.Controls.Add(new Label { Text = "ファイル名", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 4, 0) }, 0, 1);
+        var prefixPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.LeftToRight };
+        _txtFilePrefix = new TextBox { Width = 140 };
+        _txtFilePrefix.TextChanged += (_, _) => UpdateFilePreview();
+        _lblFilePreview = new Label { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(8, 5, 0, 0) };
+        prefixPanel.Controls.Add(_txtFilePrefix);
+        prefixPanel.Controls.Add(_lblFilePreview);
+        layout.Controls.Add(prefixPanel, 1, 1);
+        layout.SetColumnSpan(prefixPanel, 2);
+
+        var optionsPanel = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight };
+        optionsPanel.Controls.Add(new Label { Text = "取得間隔", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+        _cmbInterval = new ComboBox { Width = 80, DropDownStyle = ComboBoxStyle.DropDown };
+        _cmbInterval.Items.AddRange(new object[] { "100", "200", "500", "1000", "2000", "5000" });
+        _cmbInterval.Margin = new Padding(0, 2, 4, 0);
+        optionsPanel.Controls.Add(_cmbInterval);
+        optionsPanel.Controls.Add(new Label { Text = "ms", AutoSize = true, Margin = new Padding(0, 6, 16, 0) });
+
+        _chkMetaComments = new CheckBox { Text = "先頭にコメント行", AutoSize = true, Checked = true, Margin = new Padding(0, 4, 16, 0) };
+        _chkAutoReconnect = new CheckBox { Text = "自動再接続", AutoSize = true, Checked = true, Margin = new Padding(0, 4, 0, 0) };
+        optionsPanel.Controls.Add(_chkMetaComments);
+        optionsPanel.Controls.Add(_chkAutoReconnect);
+
+        group.Controls.Add(optionsPanel);
+        group.Controls.Add(layout);
+        return group;
+    }
+
+    private Panel BuildBigNumberPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Top, Height = 90, Padding = new Padding(4) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1 };
+        for (var i = 0; i < 3; i++) layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 8));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 8));
+
+        var bigFont = new Font("Segoe UI", 20f, FontStyle.Bold);
+        _lblVoltage = new Label { Text = "--.---- V", Font = bigFont, ForeColor = Color.FromArgb(0, 90, 200), TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, AutoEllipsis = true };
+        _lblCurrent = new Label { Text = "--.---- A", Font = bigFont, ForeColor = Color.FromArgb(210, 40, 40), TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, AutoEllipsis = true };
+        _lblPower = new Label { Text = "--.---- W", Font = bigFont, ForeColor = Color.FromArgb(30, 30, 30), TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, AutoEllipsis = true };
+
+        var badgeFont = new Font("Segoe UI", 11f, FontStyle.Bold);
+        _lblMode = new Label { Text = "--", Font = badgeFont, TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, BackColor = Color.Gainsboro };
+        _lblOutput = new Label { Text = "--", Font = badgeFont, TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, BackColor = Color.Gainsboro };
+
+        layout.Controls.Add(_lblVoltage, 0, 0);
+        layout.Controls.Add(_lblCurrent, 1, 0);
+        layout.Controls.Add(_lblPower, 2, 0);
+        layout.Controls.Add(_lblMode, 3, 0);
+        layout.Controls.Add(_lblOutput, 4, 0);
+
+        _lblAlarm = new Label
+        {
+            Text = string.Empty,
+            Dock = DockStyle.Bottom,
+            Height = 22,
+            ForeColor = Color.White,
+            BackColor = Color.FromArgb(200, 30, 30),
+            TextAlign = ContentAlignment.MiddleCenter,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Visible = false,
+        };
+
+        panel.Controls.Add(layout);
+        panel.Controls.Add(_lblAlarm);
+        return panel;
+    }
+
+    private GroupBox BuildChartGroup()
+    {
+        var group = new GroupBox { Text = "グラフ", Dock = DockStyle.Fill, Padding = new Padding(8) };
+
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight };
+        toolbar.Controls.Add(new Label { Text = "表示範囲", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+        _cmbChartWindow = new ComboBox { Width = 90, DropDownStyle = ComboBoxStyle.DropDownList };
+        foreach (var (label, _) in ChartWindowOptions()) _cmbChartWindow.Items.Add(label);
+        _cmbChartWindow.SelectedIndex = 1; // 1分
+        _cmbChartWindow.SelectedIndexChanged += (_, _) => ApplyChartWindow();
+        toolbar.Controls.Add(_cmbChartWindow);
+
+        _chkShowVoltage = new CheckBox { Text = "電圧", AutoSize = true, Checked = true, Margin = new Padding(16, 4, 0, 0) };
+        _chkShowVoltage.CheckedChanged += (_, _) => { _chart.ShowVoltage = _chkShowVoltage.Checked; _menuShowVoltage.Checked = _chkShowVoltage.Checked; _chart.Invalidate(); };
+        _chkShowCurrent = new CheckBox { Text = "電流", AutoSize = true, Checked = true, Margin = new Padding(8, 4, 0, 0) };
+        _chkShowCurrent.CheckedChanged += (_, _) => { _chart.ShowCurrent = _chkShowCurrent.Checked; _menuShowCurrent.Checked = _chkShowCurrent.Checked; _chart.Invalidate(); };
+        toolbar.Controls.Add(_chkShowVoltage);
+        toolbar.Controls.Add(_chkShowCurrent);
+
+        _chart = new StripChartControl { Dock = DockStyle.Fill };
+
+        group.Controls.Add(_chart);
+        group.Controls.Add(toolbar);
+        return group;
+    }
+
+    private FlowLayoutPanel BuildButtonsPanel()
+    {
+        var panel = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 6, 0, 6) };
+        _btnStart = new Button { Text = "● ログ開始", Width = 120, Height = 32, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
+        _btnStart.Click += BtnStart_Click;
+        _btnStop = new Button { Text = "■ ログ停止", Width = 120, Height = 32 };
+        _btnStop.Click += BtnStop_Click;
+        _btnOpenFolder = new Button { Text = "保存フォルダを開く", Width = 150, Height = 32, Margin = new Padding(20, 3, 3, 3) };
+        _btnOpenFolder.Click += (_, _) => OpenOutputFolder();
+        panel.Controls.Add(_btnStart);
+        panel.Controls.Add(_btnStop);
+        panel.Controls.Add(_btnOpenFolder);
+        return panel;
+    }
+
+    private GroupBox BuildEventsGroup()
+    {
+        var group = new GroupBox { Text = "イベント", Dock = DockStyle.Fill, Padding = new Padding(4) };
+        _lstEvents = new ListBox { Dock = DockStyle.Fill, Font = new Font("Consolas", 9f), IntegralHeight = false };
+        group.Controls.Add(_lstEvents);
+        return group;
+    }
+
+    private static IEnumerable<(string Label, double Seconds)> ChartWindowOptions()
+    {
+        yield return ("30秒", 30);
+        yield return ("1分", 60);
+        yield return ("5分", 300);
+        yield return ("10分", 600);
+        yield return ("全体", 0);
+    }
+
+    // ============================================================
+    // 起動 / 終了
+    // ============================================================
+
+    private void MainForm_Load(object? sender, EventArgs e)
+    {
+        _settings = AppSettings.Load();
+        _txtHost.Text = _settings.Host;
+        _numPort.Value = _settings.Port is >= 1 and <= 65535 ? _settings.Port : 5025;
+        _txtOutputFolder.Text = _settings.OutputFolder;
+        _txtFilePrefix.Text = _settings.FilePrefix;
+        _cmbInterval.Text = _settings.IntervalMs.ToString();
+        _chkMetaComments.Checked = _settings.WriteMetaComments;
+        _chkAutoReconnect.Checked = _settings.AutoReconnect;
+        _chkShowVoltage.Checked = _settings.ShowVoltage;
+        _chkShowCurrent.Checked = _settings.ShowCurrent;
+
+        var idx = Array.FindIndex(ChartWindowOptions().ToArray(), o => o.Label == _settings.ChartWindow);
+        _cmbChartWindow.SelectedIndex = idx >= 0 ? idx : 1;
+
+        if (_settings.WindowWidth > 200 && _settings.WindowHeight > 200)
+        {
+            Size = new Size(_settings.WindowWidth, _settings.WindowHeight);
+        }
+        if (_settings.WindowX >= 0 && _settings.WindowY >= 0)
+        {
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(_settings.WindowX, _settings.WindowY);
+        }
+
+        UpdateFilePreview();
+        ApplyChartWindow();
+        ApplyUiState(UiState.Disconnected);
+    }
+
+    private async void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (_state == UiState.Recording || _state == UiState.Reconnecting)
+        {
+            var result = MessageBox.Show(this, "記録中です。記録を停止して終了しますか？", "確認",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+            if (result != DialogResult.OK)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            e.Cancel = true; // 停止処理が終わるまでいったんキャンセルし、完了後に自前で閉じる
+            Enabled = false;
+            await _session.StopAsync();
+            Enabled = true;
+            SaveSettings();
+            Close();
+            return;
+        }
+
+        if (_probeTransport is not null)
+        {
+            await _probeTransport.DisposeAsync();
+            _probeTransport = null;
+        }
+
+        SaveSettings();
+    }
+
+    private void SaveSettings()
+    {
+        _settings.Host = _txtHost.Text.Trim();
+        _settings.Port = (int)_numPort.Value;
+        _settings.OutputFolder = _txtOutputFolder.Text.Trim();
+        _settings.FilePrefix = _txtFilePrefix.Text.Trim();
+        _settings.IntervalMs = int.TryParse(_cmbInterval.Text, out var ms) ? ms : _settings.IntervalMs;
+        _settings.WriteMetaComments = _chkMetaComments.Checked;
+        _settings.AutoReconnect = _chkAutoReconnect.Checked;
+        _settings.ShowVoltage = _chkShowVoltage.Checked;
+        _settings.ShowCurrent = _chkShowCurrent.Checked;
+        _settings.ChartWindow = _cmbChartWindow.SelectedItem?.ToString() ?? _settings.ChartWindow;
+        _settings.WindowX = Location.X;
+        _settings.WindowY = Location.Y;
+        _settings.WindowWidth = Size.Width;
+        _settings.WindowHeight = Size.Height;
+        try { _settings.Save(); } catch { /* 保存できなくても致命的ではない */ }
+    }
+
+    // ============================================================
+    // 接続
+    // ============================================================
+
+    private async void BtnConnect_Click(object? sender, EventArgs e)
+    {
+        if (!ValidateConnectionInputs(out var host, out var port))
+        {
+            return;
+        }
+
+        await ConnectProbeAsync(host, port);
+    }
+
+    private async Task<bool> ConnectProbeAsync(string host, int port)
+    {
+        ApplyUiState(UiState.Connecting);
+        try
+        {
+            _probeTransport = _chkDemoMode.Checked ? new SimulatedTransport() : new ScpiSocketClient(host, port);
+            await _probeTransport.ConnectAsync(CancellationToken.None);
+            var device = new PmxDevice(_probeTransport);
+            var idn = await device.IdentifyAsync(CancellationToken.None);
+
+            _lblDeviceInfo.Text = $"機器: {idn}";
+            AppendEvent($"接続しました ({idn})");
+            ApplyUiState(UiState.Connected);
+            return true;
+        }
+        catch (Exception ex) when (ex is PmxIoException or PmxProtocolException)
+        {
+            if (_probeTransport is not null)
+            {
+                await _probeTransport.DisposeAsync();
+                _probeTransport = null;
+            }
+            ApplyUiState(UiState.Disconnected);
+            MessageBox.Show(this, ex.Message, "接続エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+    }
+
+    private async void BtnDisconnect_Click(object? sender, EventArgs e)
+    {
+        if (_probeTransport is not null)
+        {
+            await _probeTransport.DisposeAsync();
+            _probeTransport = null;
+        }
+        _lblDeviceInfo.Text = "機器: -";
+        AppendEvent("切断しました");
+        ApplyUiState(UiState.Disconnected);
+    }
+
+    private bool ValidateConnectionInputs(out string host, out int port)
+    {
+        host = _txtHost.Text.Trim();
+        port = (int)_numPort.Value;
+
+        if (string.IsNullOrEmpty(host))
+        {
+            MessageBox.Show(this, "IP アドレスを入力してください。", "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        return true;
+    }
+
+    // ============================================================
+    // ログ開始 / 停止
+    // ============================================================
+
+    private async void BtnStart_Click(object? sender, EventArgs e)
+    {
+        if (!ValidateLoggingInputs(out var errors))
+        {
+            MessageBox.Show(this, string.Join("\r\n", errors), "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var host = _txtHost.Text.Trim();
+        var port = (int)_numPort.Value;
+        var isDemo = _chkDemoMode.Checked;
+
+        // SCPI-RAW は同時 1 接続が前提のため、記録用の接続を開く前に確認用の接続を解放する。
+        if (_probeTransport is not null)
+        {
+            await _probeTransport.DisposeAsync();
+            _probeTransport = null;
+        }
+
+        ApplyUiState(UiState.Connecting);
+
+        var intervalMs = Math.Max(100, int.Parse(_cmbInterval.Text));
+        var options = new LoggingOptions
+        {
+            Host = host,
+            Port = port,
+            OutputFolder = _txtOutputFolder.Text.Trim(),
+            FilePrefix = _txtFilePrefix.Text.Trim(),
+            IntervalMs = intervalMs,
+            WriteMetaComments = _chkMetaComments.Checked,
+            AutoReconnect = _chkAutoReconnect.Checked,
+            Transport = isDemo ? new SimulatedTransport() : null,
+        };
+
+        _chart.ClearData();
+        _lstEvents.Items.Clear();
+        _lblAlarm.Visible = false;
+        _sessionStopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            await _session.StartAsync(options);
+            ApplyUiState(UiState.Recording);
+            _statusFile.Text = Path.GetFileName(_session.CsvFilePath ?? string.Empty);
+        }
+        catch (Exception ex) when (ex is PmxIoException or PmxProtocolException or IOException or UnauthorizedAccessException)
+        {
+            AppendEvent($"記録開始に失敗しました: {ex.Message}");
+            MessageBox.Show(this, ex.Message, "記録開始エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ApplyUiState(UiState.Disconnected);
+        }
+    }
+
+    private async void BtnStop_Click(object? sender, EventArgs e)
+    {
+        ApplyUiState(UiState.Connecting);
+        await _session.StopAsync();
+        AppendEvent("記録を停止しました");
+
+        // 「接続済み・停止中」の状態に戻すため、確認用接続を張り直す。
+        var host = _txtHost.Text.Trim();
+        var port = (int)_numPort.Value;
+        var reconnected = await ConnectProbeAsync(host, port);
+        if (!reconnected)
+        {
+            ApplyUiState(UiState.Disconnected);
+        }
+    }
+
+    private bool ValidateLoggingInputs(out List<string> errors)
+    {
+        errors = new List<string>();
+
+        if (string.IsNullOrWhiteSpace(_txtFilePrefix.Text))
+        {
+            errors.Add("ファイル名を入力してください。");
+        }
+        else
+        {
+            var invalidChars = Path.GetInvalidFileNameChars();
+            if (_txtFilePrefix.Text.IndexOfAny(invalidChars) >= 0)
+            {
+                errors.Add("ファイル名に使用できない文字が含まれています（\\ / : * ? \" < > |）。");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(_txtOutputFolder.Text))
+        {
+            errors.Add("保存先フォルダを指定してください。");
+        }
+        else
+        {
+            try
+            {
+                Directory.CreateDirectory(_txtOutputFolder.Text.Trim());
+                var testFile = Path.Combine(_txtOutputFolder.Text.Trim(), $".write_test_{Guid.NewGuid():N}.tmp");
+                File.WriteAllText(testFile, string.Empty);
+                File.Delete(testFile);
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"保存先フォルダに書き込めません: {ex.Message}");
+            }
+        }
+
+        if (!int.TryParse(_cmbInterval.Text, out var ms))
+        {
+            errors.Add("取得間隔は数値で入力してください。");
+        }
+        else if (ms < 100 || ms > 3_600_000)
+        {
+            errors.Add("取得間隔は 100〜3600000 ms の範囲で入力してください。");
+        }
+
+        return errors.Count == 0;
+    }
+
+    // ============================================================
+    // セッションイベント（バックグラウンドスレッドから発火するため BeginInvoke で戻す）
+    // ============================================================
+
+    private void WireSessionEvents()
+    {
+        _session.SampleRecorded += (_, sample) => SafeInvoke(() => OnSampleRecorded(sample));
+        _session.EventLogged += (_, msg) => SafeInvoke(() => AppendEvent(msg));
+        _session.StateChanged += (_, state) => SafeInvoke(() => OnSessionStateChanged(state));
+    }
+
+    private void SafeInvoke(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+        try
+        {
+            BeginInvoke(action);
+        }
+        catch (ObjectDisposedException)
+        {
+            // フォームが閉じる直前の取りこぼしは無視する。
+        }
+    }
+
+    private void OnSampleRecorded(Sample sample)
+    {
+        _lblVoltage.Text = $"{sample.Voltage:F4} V";
+        _lblCurrent.Text = $"{sample.Current:F4} A";
+        _lblPower.Text = $"{sample.Power:F4} W";
+
+        _lblMode.Text = sample.Status.ModeText;
+        _lblMode.BackColor = sample.Status.IsCc ? Color.FromArgb(255, 210, 130) : sample.Status.IsCv ? Color.FromArgb(180, 220, 255) : Color.Gainsboro;
+
+        _lblOutput.Text = sample.Status.OutputText;
+        _lblOutput.BackColor = sample.Status.IsOutputOn ? Color.FromArgb(180, 235, 180) : Color.Gainsboro;
+
+        if (sample.Status.HasAlarm)
+        {
+            _lblAlarm.Text = $"アラーム: {sample.Status.AlarmText}";
+            _lblAlarm.Visible = true;
+        }
+
+        _chart.AddSample(sample.ElapsedSeconds, sample.Voltage, sample.Current);
+
+        _blinkOn = !_blinkOn;
+        _statusRecDot.ForeColor = _blinkOn ? Color.Red : Color.FromArgb(255, 180, 180);
+        _statusRows.Text = $"{_session.RecordedRows} 行";
+        _statusErrors.Text = $"エラー {_session.ErrorCount}";
+    }
+
+    private void OnSessionStateChanged(SessionState state)
+    {
+        switch (state)
+        {
+            case SessionState.Reconnecting:
+                ApplyUiState(UiState.Reconnecting);
+                break;
+            case SessionState.Running:
+                if (_state != UiState.Recording)
+                {
+                    ApplyUiState(UiState.Recording);
+                }
+                break;
+        }
+    }
+
+    private void UiTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_sessionStopwatch is not null && (_state == UiState.Recording || _state == UiState.Reconnecting))
+        {
+            _statusElapsed.Text = $"経過 {_sessionStopwatch.Elapsed:hh\\:mm\\:ss}";
+        }
+    }
+
+    // ============================================================
+    // UI 状態管理
+    // ============================================================
+
+    private void ApplyUiState(UiState state)
+    {
+        _state = state;
+
+        var connecting = state == UiState.Connecting;
+        var connected = state == UiState.Connected;
+        var recording = state == UiState.Recording;
+        var reconnecting = state == UiState.Reconnecting;
+        var disconnected = state == UiState.Disconnected;
+
+        _txtHost.Enabled = disconnected;
+        _numPort.Enabled = disconnected;
+        _chkDemoMode.Enabled = disconnected;
+        _btnConnect.Enabled = disconnected;
+        _btnDisconnect.Enabled = connected;
+
+        var settingsEnabled = disconnected || connected;
+        _txtOutputFolder.Enabled = settingsEnabled;
+        _btnBrowse.Enabled = settingsEnabled;
+        _txtFilePrefix.Enabled = settingsEnabled;
+        _cmbInterval.Enabled = settingsEnabled;
+        _chkMetaComments.Enabled = settingsEnabled;
+        _chkAutoReconnect.Enabled = settingsEnabled;
+
+        _btnStart.Enabled = connected;
+        _btnStop.Enabled = recording || reconnecting;
+
+        switch (state)
+        {
+            case UiState.Disconnected:
+                _lblConnDot.ForeColor = Color.Gray;
+                _lblConnStatus.Text = "未接続";
+                _lblConnStatus.ForeColor = SystemColors.ControlText;
+                _lblVoltage.Text = "--.---- V";
+                _lblCurrent.Text = "--.---- A";
+                _lblPower.Text = "--.---- W";
+                _lblMode.Text = "--";
+                _lblMode.BackColor = Color.Gainsboro;
+                _lblOutput.Text = "--";
+                _lblOutput.BackColor = Color.Gainsboro;
+                _statusRecDot.ForeColor = Color.Gray;
+                _statusFile.Text = string.Empty;
+                break;
+            case UiState.Connecting:
+                _lblConnDot.ForeColor = Color.Orange;
+                _lblConnStatus.Text = "接続中...";
+                _lblConnStatus.ForeColor = SystemColors.ControlText;
+                break;
+            case UiState.Connected:
+                _lblConnDot.ForeColor = Color.Green;
+                _lblConnStatus.Text = "接続済み";
+                _lblConnStatus.ForeColor = SystemColors.ControlText;
+                _statusRecDot.ForeColor = Color.Gray;
+                break;
+            case UiState.Recording:
+                _lblConnDot.ForeColor = Color.Green;
+                _lblConnStatus.Text = "記録中";
+                _lblConnStatus.ForeColor = SystemColors.ControlText;
+                break;
+            case UiState.Reconnecting:
+                _lblConnDot.ForeColor = Color.Orange;
+                _lblConnStatus.Text = "再接続中...";
+                _lblConnStatus.ForeColor = Color.DarkOrange;
+                break;
+        }
+    }
+
+    // ============================================================
+    // 補助
+    // ============================================================
+
+    private void BtnBrowse_Click(object? sender, EventArgs e)
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "ログの保存先フォルダを選択してください",
+            SelectedPath = Directory.Exists(_txtOutputFolder.Text) ? _txtOutputFolder.Text : string.Empty,
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            _txtOutputFolder.Text = dialog.SelectedPath;
+        }
+    }
+
+    private void UpdateFilePreview()
+    {
+        var prefix = string.IsNullOrWhiteSpace(_txtFilePrefix.Text) ? "pmx_log" : _txtFilePrefix.Text.Trim();
+        _lblFilePreview.Text = $"→ {prefix}_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
+    }
+
+    private void ApplyChartWindow()
+    {
+        var options = ChartWindowOptions().ToArray();
+        var idx = _cmbChartWindow.SelectedIndex;
+        if (idx < 0 || idx >= options.Length) idx = 1;
+        _chart.WindowSeconds = options[idx].Seconds;
+        _chart.Invalidate();
+    }
+
+    private void OpenOutputFolder()
+    {
+        var folder = _txtOutputFolder.Text.Trim();
+        try
+        {
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo { FileName = folder, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"フォルダを開けませんでした: {ex.Message}", "エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void AppendEvent(string message)
+    {
+        var line = $"{DateTime.Now:HH:mm:ss} {message}";
+        _lstEvents.Items.Add(line);
+        _lstEvents.TopIndex = Math.Max(0, _lstEvents.Items.Count - 1);
+        if (_lstEvents.Items.Count > 2000)
+        {
+            _lstEvents.Items.RemoveAt(0);
+        }
+    }
+}
