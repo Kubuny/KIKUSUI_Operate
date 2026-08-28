@@ -8,14 +8,22 @@ public sealed class MainForm : Form
     private enum UiState { Disconnected, Connecting, Connected, Recording, Reconnecting }
 
     // --- 接続 ---
+    private RadioButton _rbLan = null!;
+    private RadioButton _rbUsb = null!;
+    private TableLayoutPanel _lanRow = null!;
+    private TableLayoutPanel _usbRow = null!;
     private TextBox _txtHost = null!;
     private NumericUpDown _numPort = null!;
+    private ComboBox _cmbUsbDevice = null!;
+    private Button _btnUsbRefresh = null!;
     private Button _btnConnect = null!;
     private Button _btnDisconnect = null!;
     private Label _lblConnDot = null!;
     private Label _lblConnStatus = null!;
     private Label _lblDeviceInfo = null!;
     private CheckBox _chkDemoMode = null!;
+
+    private bool IsUsbMode => _rbUsb.Checked;
 
     // --- ログ設定 ---
     private TextBox _txtOutputFolder = null!;
@@ -187,25 +195,45 @@ public sealed class MainForm : Form
     {
         var group = new GroupBox { Text = "接続", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8) };
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 6, AutoSize = true };
-        for (var i = 0; i < 6; i++) layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        layout.ColumnStyles[3] = new ColumnStyle(SizeType.Percent, 100);
+        var modeRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight };
+        modeRow.Controls.Add(new Label { Text = "接続方式", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
+        _rbUsb = new RadioButton { Text = "USB", AutoSize = true, Checked = true, Margin = new Padding(0, 4, 12, 0) };
+        _rbLan = new RadioButton { Text = "LAN", AutoSize = true, Margin = new Padding(0, 4, 20, 0) };
+        _rbUsb.CheckedChanged += (_, _) => UpdateConnectionModeUi();
+        modeRow.Controls.Add(_rbUsb);
+        modeRow.Controls.Add(_rbLan);
 
-        layout.Controls.Add(new Label { Text = "IP アドレス", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 4, 0) }, 0, 0);
-        _txtHost = new TextBox { Width = 150 };
-        layout.Controls.Add(_txtHost, 1, 0);
-
-        layout.Controls.Add(new Label { Text = "ポート", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(12, 6, 4, 0) }, 2, 0);
-        _numPort = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = 5025, Width = 70 };
-        layout.Controls.Add(_numPort, 3, 0);
-
-        _btnConnect = new Button { Text = "接続", Width = 90 };
+        _btnConnect = new Button { Text = "接続", Width = 90, Margin = new Padding(20, 1, 4, 1) };
         _btnConnect.Click += BtnConnect_Click;
-        layout.Controls.Add(_btnConnect, 4, 0);
-
         _btnDisconnect = new Button { Text = "切断", Width = 90 };
         _btnDisconnect.Click += BtnDisconnect_Click;
-        layout.Controls.Add(_btnDisconnect, 5, 0);
+        modeRow.Controls.Add(_btnConnect);
+        modeRow.Controls.Add(_btnDisconnect);
+
+        // --- LAN 用の行 ---
+        _lanRow = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 4, AutoSize = true };
+        _lanRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _lanRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _lanRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _lanRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _lanRow.Controls.Add(new Label { Text = "IP アドレス", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 4, 0) }, 0, 0);
+        _txtHost = new TextBox { Width = 150 };
+        _lanRow.Controls.Add(_txtHost, 1, 0);
+        _lanRow.Controls.Add(new Label { Text = "ポート", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(12, 6, 4, 0) }, 2, 0);
+        _numPort = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = 5025, Width = 70 };
+        _lanRow.Controls.Add(_numPort, 3, 0);
+
+        // --- USB 用の行 ---
+        _usbRow = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, AutoSize = true };
+        _usbRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _usbRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _usbRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _usbRow.Controls.Add(new Label { Text = "USB 機器", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 4, 0) }, 0, 0);
+        _cmbUsbDevice = new ComboBox { Width = 340, DropDownStyle = ComboBoxStyle.DropDownList };
+        _usbRow.Controls.Add(_cmbUsbDevice, 1, 0);
+        _btnUsbRefresh = new Button { Text = "検索", Width = 80, Margin = new Padding(8, 1, 0, 1) };
+        _btnUsbRefresh.Click += BtnUsbRefresh_Click;
+        _usbRow.Controls.Add(_btnUsbRefresh, 2, 0);
 
         var statusLayout = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0, 4, 0, 0) };
         _lblConnDot = new Label { Text = "●", ForeColor = Color.Gray, AutoSize = true, Margin = new Padding(0, 3, 4, 0) };
@@ -219,8 +247,47 @@ public sealed class MainForm : Form
 
         group.Controls.Add(_lblDeviceInfo);
         group.Controls.Add(statusLayout);
-        group.Controls.Add(layout);
+        group.Controls.Add(_usbRow);
+        group.Controls.Add(_lanRow);
+        group.Controls.Add(modeRow);
+
+        UpdateConnectionModeUi();
         return group;
+    }
+
+    private void UpdateConnectionModeUi()
+    {
+        _lanRow.Visible = !IsUsbMode;
+        _usbRow.Visible = IsUsbMode;
+    }
+
+    private async void BtnUsbRefresh_Click(object? sender, EventArgs e)
+    {
+        _btnUsbRefresh.Enabled = false;
+        _btnUsbRefresh.Text = "検索中...";
+        try
+        {
+            var resources = await Task.Run(() => VisaTransport.FindUsbResources());
+            var previouslySelected = _cmbUsbDevice.SelectedItem as string ?? _settings.UsbResource;
+            _cmbUsbDevice.Items.Clear();
+            _cmbUsbDevice.Items.AddRange(resources);
+
+            if (resources.Length == 0)
+            {
+                AppendEvent("USB 機器が見つかりませんでした。ケーブル接続と VISA ランタイムの有無を確認してください。");
+            }
+            else
+            {
+                var idx = previouslySelected is not null ? Array.IndexOf(resources, previouslySelected) : -1;
+                _cmbUsbDevice.SelectedIndex = idx >= 0 ? idx : 0;
+                AppendEvent($"USB 機器を {resources.Length} 件見つけました。");
+            }
+        }
+        finally
+        {
+            _btnUsbRefresh.Enabled = true;
+            _btnUsbRefresh.Text = "検索";
+        }
     }
 
     private GroupBox BuildLogSettingsGroup()
@@ -372,6 +439,8 @@ public sealed class MainForm : Form
     private void MainForm_Load(object? sender, EventArgs e)
     {
         _settings = AppSettings.Load();
+        _rbUsb.Checked = _settings.ConnectionMode != "LAN";
+        _rbLan.Checked = _settings.ConnectionMode == "LAN";
         _txtHost.Text = _settings.Host;
         _numPort.Value = _settings.Port is >= 1 and <= 65535 ? _settings.Port : 5025;
         _txtOutputFolder.Text = _settings.OutputFolder;
@@ -398,6 +467,11 @@ public sealed class MainForm : Form
         UpdateFilePreview();
         ApplyChartWindow();
         ApplyUiState(UiState.Disconnected);
+
+        if (IsUsbMode)
+        {
+            BtnUsbRefresh_Click(this, EventArgs.Empty);
+        }
     }
 
     private async void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
@@ -432,6 +506,8 @@ public sealed class MainForm : Form
 
     private void SaveSettings()
     {
+        _settings.ConnectionMode = IsUsbMode ? "USB" : "LAN";
+        _settings.UsbResource = _cmbUsbDevice.SelectedItem as string ?? _settings.UsbResource;
         _settings.Host = _txtHost.Text.Trim();
         _settings.Port = (int)_numPort.Value;
         _settings.OutputFolder = _txtOutputFolder.Text.Trim();
@@ -455,20 +531,35 @@ public sealed class MainForm : Form
 
     private async void BtnConnect_Click(object? sender, EventArgs e)
     {
-        if (!ValidateConnectionInputs(out var host, out var port))
+        if (!ValidateConnectionInputs())
         {
             return;
         }
 
-        await ConnectProbeAsync(host, port);
+        await ConnectProbeAsync();
     }
 
-    private async Task<bool> ConnectProbeAsync(string host, int port)
+    /// <summary>現在の UI 選択（デモ / USB / LAN）に応じたトランスポートを生成する。</summary>
+    private IScpiTransport CreateTransport()
+    {
+        if (_chkDemoMode.Checked)
+        {
+            return new SimulatedTransport();
+        }
+        if (IsUsbMode)
+        {
+            var resource = (string)_cmbUsbDevice.SelectedItem!;
+            return new VisaTransport(resource);
+        }
+        return new ScpiSocketClient(_txtHost.Text.Trim(), (int)_numPort.Value);
+    }
+
+    private async Task<bool> ConnectProbeAsync()
     {
         ApplyUiState(UiState.Connecting);
         try
         {
-            _probeTransport = _chkDemoMode.Checked ? new SimulatedTransport() : new ScpiSocketClient(host, port);
+            _probeTransport = CreateTransport();
             await _probeTransport.ConnectAsync(CancellationToken.None);
             var device = new PmxDevice(_probeTransport);
             var idn = await device.IdentifyAsync(CancellationToken.None);
@@ -503,12 +594,24 @@ public sealed class MainForm : Form
         ApplyUiState(UiState.Disconnected);
     }
 
-    private bool ValidateConnectionInputs(out string host, out int port)
+    private bool ValidateConnectionInputs()
     {
-        host = _txtHost.Text.Trim();
-        port = (int)_numPort.Value;
+        if (_chkDemoMode.Checked)
+        {
+            return true;
+        }
 
-        if (string.IsNullOrEmpty(host))
+        if (IsUsbMode)
+        {
+            if (_cmbUsbDevice.SelectedItem is null)
+            {
+                MessageBox.Show(this, "「検索」を押して USB 機器を選択してください。", "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            return true;
+        }
+
+        if (string.IsNullOrEmpty(_txtHost.Text.Trim()))
         {
             MessageBox.Show(this, "IP アドレスを入力してください。", "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
@@ -528,11 +631,9 @@ public sealed class MainForm : Form
             return;
         }
 
-        var host = _txtHost.Text.Trim();
-        var port = (int)_numPort.Value;
-        var isDemo = _chkDemoMode.Checked;
+        var isUsb = IsUsbMode && !_chkDemoMode.Checked;
 
-        // SCPI-RAW は同時 1 接続が前提のため、記録用の接続を開く前に確認用の接続を解放する。
+        // SCPI-RAW/USBTMC は同時 1 接続が前提のため、記録用の接続を開く前に確認用の接続を解放する。
         if (_probeTransport is not null)
         {
             await _probeTransport.DisposeAsync();
@@ -544,14 +645,14 @@ public sealed class MainForm : Form
         var intervalMs = Math.Max(100, int.Parse(_cmbInterval.Text));
         var options = new LoggingOptions
         {
-            Host = host,
-            Port = port,
+            Host = isUsb ? (string)_cmbUsbDevice.SelectedItem! : _txtHost.Text.Trim(),
+            Port = isUsb ? 0 : (int)_numPort.Value,
             OutputFolder = _txtOutputFolder.Text.Trim(),
             FilePrefix = _txtFilePrefix.Text.Trim(),
             IntervalMs = intervalMs,
             WriteMetaComments = _chkMetaComments.Checked,
             AutoReconnect = _chkAutoReconnect.Checked,
-            Transport = isDemo ? new SimulatedTransport() : null,
+            Transport = CreateTransport(),
         };
 
         _chart.ClearData();
@@ -580,9 +681,7 @@ public sealed class MainForm : Form
         AppendEvent("記録を停止しました");
 
         // 「接続済み・停止中」の状態に戻すため、確認用接続を張り直す。
-        var host = _txtHost.Text.Trim();
-        var port = (int)_numPort.Value;
-        var reconnected = await ConnectProbeAsync(host, port);
+        var reconnected = await ConnectProbeAsync();
         if (!reconnected)
         {
             ApplyUiState(UiState.Disconnected);
@@ -728,8 +827,12 @@ public sealed class MainForm : Form
         var reconnecting = state == UiState.Reconnecting;
         var disconnected = state == UiState.Disconnected;
 
+        _rbUsb.Enabled = disconnected;
+        _rbLan.Enabled = disconnected;
         _txtHost.Enabled = disconnected;
         _numPort.Enabled = disconnected;
+        _cmbUsbDevice.Enabled = disconnected;
+        _btnUsbRefresh.Enabled = disconnected;
         _chkDemoMode.Enabled = disconnected;
         _btnConnect.Enabled = disconnected;
         _btnDisconnect.Enabled = connected;

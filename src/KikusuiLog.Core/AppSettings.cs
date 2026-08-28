@@ -4,6 +4,8 @@ namespace KikusuiLog.Core;
 
 public sealed class AppSettings
 {
+    public string ConnectionMode { get; set; } = "USB";
+    public string UsbResource { get; set; } = string.Empty;
     public string Host { get; set; } = string.Empty;
     public int Port { get; set; } = 5025;
     public string OutputFolder { get; set; } = DefaultOutputFolder();
