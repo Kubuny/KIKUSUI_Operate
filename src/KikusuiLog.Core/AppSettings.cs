@@ -20,7 +20,7 @@ public sealed class AppSettings
     public int WindowX { get; set; } = -1;
     public int WindowY { get; set; } = -1;
     public int WindowWidth { get; set; } = 900;
-    public int WindowHeight { get; set; } = 700;
+    public int WindowHeight { get; set; } = 960;
 
     private static string DefaultOutputFolder() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PMXログ");

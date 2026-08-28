@@ -91,4 +91,8 @@ public sealed class PmxDevice
         var clamped = Math.Clamp(amps, 0, MaxCurrent);
         return _transport.WriteAsync($"CURR {clamped.ToString("0.0000", CultureInfo.InvariantCulture)}", ct);
     }
+
+    /// <summary>出力の ON/OFF を切り替える。</summary>
+    public Task SetOutputAsync(bool on, CancellationToken ct) =>
+        _transport.WriteAsync(on ? "OUTP ON" : "OUTP OFF", ct);
 }

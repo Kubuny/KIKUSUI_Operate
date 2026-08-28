@@ -49,4 +49,16 @@ public class PmxDeviceSetTests
 
         Assert.Equal(new[] { "CURR 0.0000", $"CURR {PmxDevice.MaxCurrent:0.0000}" }, transport.ReceivedCommands);
     }
+
+    [Fact]
+    public async Task SetOutput_SendsOutpOnOrOff()
+    {
+        var transport = new FakeTransport();
+        var device = new PmxDevice(transport);
+
+        await device.SetOutputAsync(true, CancellationToken.None);
+        await device.SetOutputAsync(false, CancellationToken.None);
+
+        Assert.Equal(new[] { "OUTP ON", "OUTP OFF" }, transport.ReceivedCommands);
+    }
 }

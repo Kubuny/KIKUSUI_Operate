@@ -47,6 +47,8 @@ public sealed class MainForm : Form
     private Button _btnSetVoltage = null!;
     private NumericUpDown _numCurrentSet = null!;
     private Button _btnSetCurrent = null!;
+    private Button _btnOutputOn = null!;
+    private Button _btnOutputOff = null!;
 
     // --- グラフ ---
     private ComboBox _cmbChartWindow = null!;
@@ -84,11 +86,12 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "PMX ロガー";
-        MinimumSize = new Size(760, 640);
-        ClientSize = new Size(860, 760);
+        MinimumSize = new Size(820, 860);
+        ClientSize = new Size(900, 960);
         Icon = SystemIcons.Application;
 
         BuildUi();
+        ApplyClassicButtonStyle(this);
         WireSessionEvents();
 
         _uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -421,6 +424,15 @@ public sealed class MainForm : Form
         _btnSetCurrent.Click += BtnSetCurrent_Click;
         layout.Controls.Add(_btnSetCurrent);
 
+        var outputRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0, 4, 0, 0) };
+        outputRow.Controls.Add(new Label { Text = "出力", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+        _btnOutputOn = new Button { Text = "出力 ON", Width = 90, Margin = new Padding(0, 1, 8, 1) };
+        _btnOutputOn.Click += (_, _) => SetOutput(true);
+        outputRow.Controls.Add(_btnOutputOn);
+        _btnOutputOff = new Button { Text = "出力 OFF", Width = 90, Margin = new Padding(0, 1, 0, 1) };
+        _btnOutputOff.Click += (_, _) => SetOutput(false);
+        outputRow.Controls.Add(_btnOutputOff);
+
         var noteLabel = new Label
         {
             Text = "※ 出力中の機器に直接反映されます。値をよく確認してから設定してください。",
@@ -431,8 +443,26 @@ public sealed class MainForm : Form
         };
 
         group.Controls.Add(noteLabel);
+        group.Controls.Add(outputRow);
         group.Controls.Add(layout);
         return group;
+    }
+
+    private async void SetOutput(bool on)
+    {
+        var device = GetActiveDevice();
+        if (device is null) return;
+
+        try
+        {
+            await device.SetOutputAsync(on, CancellationToken.None);
+            AppendEvent(on ? "出力を ON にしました" : "出力を OFF にしました");
+        }
+        catch (PmxIoException ex)
+        {
+            AppendEvent($"出力切替に失敗しました: {ex.Message}");
+            MessageBox.Show(this, ex.Message, "設定エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private async void BtnSetVoltage_Click(object? sender, EventArgs e)
@@ -533,6 +563,35 @@ public sealed class MainForm : Form
         yield return ("全体", 0);
     }
 
+    /// <summary>
+    /// 150% 等の一部の DPI 拡大率では、既定の FlatStyle.Standard/System の無効化(disabled)
+    /// ボタンの文字が .NET WinForms の描画不具合で潰れることがある。FlatStyle.System に
+    /// 固定するとネイティブ描画になり回避できる。副次的に古典的な Windows の見た目にもなる。
+    /// </summary>
+    private static void ApplyClassicButtonStyle(Control root)
+    {
+        foreach (Control control in root.Controls)
+        {
+            switch (control)
+            {
+                case Button button:
+                    button.FlatStyle = FlatStyle.System;
+                    break;
+                case CheckBox checkBox:
+                    checkBox.FlatStyle = FlatStyle.System;
+                    break;
+                case RadioButton radioButton:
+                    radioButton.FlatStyle = FlatStyle.System;
+                    break;
+            }
+
+            if (control.HasChildren)
+            {
+                ApplyClassicButtonStyle(control);
+            }
+        }
+    }
+
     // ============================================================
     // 起動 / 終了
     // ============================================================
@@ -557,7 +616,11 @@ public sealed class MainForm : Form
 
         if (_settings.WindowWidth > 200 && _settings.WindowHeight > 200)
         {
-            Size = new Size(_settings.WindowWidth, _settings.WindowHeight);
+            // 保存された値が現在の画面より大きい場合（別モニタで保存した等）に備えてクランプする。
+            var workingArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+            var w = Math.Min(_settings.WindowWidth, workingArea.Width);
+            var h = Math.Min(_settings.WindowHeight, workingArea.Height);
+            ClientSize = new Size(w, h);
         }
         if (_settings.WindowX >= 0 && _settings.WindowY >= 0)
         {
@@ -620,10 +683,15 @@ public sealed class MainForm : Form
         _settings.ShowVoltage = _chkShowVoltage.Checked;
         _settings.ShowCurrent = _chkShowCurrent.Checked;
         _settings.ChartWindow = _cmbChartWindow.SelectedItem?.ToString() ?? _settings.ChartWindow;
-        _settings.WindowX = Location.X;
-        _settings.WindowY = Location.Y;
-        _settings.WindowWidth = Size.Width;
-        _settings.WindowHeight = Size.Height;
+        if (WindowState == FormWindowState.Normal)
+        {
+            // 最大化中のサイズをそのまま保存すると、次回起動時に画面をはみ出す巨大なウィンドウに
+            // なってしまうため、通常状態のときだけ位置・サイズを記録する。
+            _settings.WindowX = Location.X;
+            _settings.WindowY = Location.Y;
+            _settings.WindowWidth = ClientSize.Width;
+            _settings.WindowHeight = ClientSize.Height;
+        }
         try { _settings.Save(); } catch { /* 保存できなくても致命的ではない */ }
     }
 
@@ -958,6 +1026,8 @@ public sealed class MainForm : Form
         _btnSetVoltage.Enabled = deviceControlEnabled;
         _numCurrentSet.Enabled = deviceControlEnabled;
         _btnSetCurrent.Enabled = deviceControlEnabled;
+        _btnOutputOn.Enabled = deviceControlEnabled;
+        _btnOutputOff.Enabled = deviceControlEnabled;
 
         switch (state)
         {
