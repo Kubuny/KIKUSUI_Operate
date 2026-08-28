@@ -42,6 +42,12 @@ public sealed class MainForm : Form
     private Label _lblOutput = null!;
     private Label _lblAlarm = null!;
 
+    // --- 出力設定（電圧・電流のみ） ---
+    private NumericUpDown _numVoltageSet = null!;
+    private Button _btnSetVoltage = null!;
+    private NumericUpDown _numCurrentSet = null!;
+    private Button _btnSetCurrent = null!;
+
     // --- グラフ ---
     private ComboBox _cmbChartWindow = null!;
     private CheckBox _chkShowVoltage = null!;
@@ -69,6 +75,7 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _uiTimer;
     private readonly LoggingSession _session = new();
     private IScpiTransport? _probeTransport;
+    private PmxDevice? _probeDevice;
     private AppSettings _settings = new();
     private Stopwatch? _sessionStopwatch;
     private bool _blinkOn;
@@ -109,9 +116,10 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 6,
+            RowCount = 7,
             Padding = new Padding(8),
         };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -122,9 +130,10 @@ public sealed class MainForm : Form
         root.Controls.Add(BuildConnectionGroup(), 0, 0);
         root.Controls.Add(BuildLogSettingsGroup(), 0, 1);
         root.Controls.Add(BuildBigNumberPanel(), 0, 2);
-        root.Controls.Add(BuildChartGroup(), 0, 3);
-        root.Controls.Add(BuildButtonsPanel(), 0, 4);
-        root.Controls.Add(BuildEventsGroup(), 0, 5);
+        root.Controls.Add(BuildOutputControlGroup(), 0, 3);
+        root.Controls.Add(BuildChartGroup(), 0, 4);
+        root.Controls.Add(BuildButtonsPanel(), 0, 5);
+        root.Controls.Add(BuildEventsGroup(), 0, 6);
 
         Controls.Add(root);
         root.BringToFront();
@@ -374,6 +383,98 @@ public sealed class MainForm : Form
         return panel;
     }
 
+    private GroupBox BuildOutputControlGroup()
+    {
+        var group = new GroupBox { Text = "出力設定", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8) };
+
+        var layout = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight };
+
+        layout.Controls.Add(new Label { Text = "設定電圧", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+        _numVoltageSet = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = (decimal)PmxDevice.MaxVoltage,
+            DecimalPlaces = 3,
+            Increment = 0.1m,
+            Width = 90,
+            Margin = new Padding(0, 3, 4, 3),
+        };
+        layout.Controls.Add(_numVoltageSet);
+        layout.Controls.Add(new Label { Text = "V", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
+        _btnSetVoltage = new Button { Text = "電圧設定", Width = 90, Margin = new Padding(0, 1, 24, 1) };
+        _btnSetVoltage.Click += BtnSetVoltage_Click;
+        layout.Controls.Add(_btnSetVoltage);
+
+        layout.Controls.Add(new Label { Text = "設定電流", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+        _numCurrentSet = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = (decimal)PmxDevice.MaxCurrent,
+            DecimalPlaces = 4,
+            Increment = 0.01m,
+            Width = 90,
+            Margin = new Padding(0, 3, 4, 3),
+        };
+        layout.Controls.Add(_numCurrentSet);
+        layout.Controls.Add(new Label { Text = "A", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
+        _btnSetCurrent = new Button { Text = "電流設定", Width = 90, Margin = new Padding(0, 1, 0, 1) };
+        _btnSetCurrent.Click += BtnSetCurrent_Click;
+        layout.Controls.Add(_btnSetCurrent);
+
+        var noteLabel = new Label
+        {
+            Text = "※ 出力中の機器に直接反映されます。値をよく確認してから設定してください。",
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            ForeColor = Color.DimGray,
+            Margin = new Padding(0, 2, 0, 0),
+        };
+
+        group.Controls.Add(noteLabel);
+        group.Controls.Add(layout);
+        return group;
+    }
+
+    private async void BtnSetVoltage_Click(object? sender, EventArgs e)
+    {
+        var device = GetActiveDevice();
+        if (device is null) return;
+
+        var value = (double)_numVoltageSet.Value;
+        try
+        {
+            await device.SetVoltageAsync(value, CancellationToken.None);
+            AppendEvent($"電圧を {value:0.000} V に設定しました");
+        }
+        catch (PmxIoException ex)
+        {
+            AppendEvent($"電圧設定に失敗しました: {ex.Message}");
+            MessageBox.Show(this, ex.Message, "設定エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async void BtnSetCurrent_Click(object? sender, EventArgs e)
+    {
+        var device = GetActiveDevice();
+        if (device is null) return;
+
+        var value = (double)_numCurrentSet.Value;
+        try
+        {
+            await device.SetCurrentAsync(value, CancellationToken.None);
+            AppendEvent($"電流を {value:0.0000} A に設定しました");
+        }
+        catch (PmxIoException ex)
+        {
+            AppendEvent($"電流設定に失敗しました: {ex.Message}");
+            MessageBox.Show(this, ex.Message, "設定エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    /// <summary>現在アクティブな（記録中ならセッション内の、そうでなければ確認用の）PmxDevice。</summary>
+    private PmxDevice? GetActiveDevice() =>
+        (_state == UiState.Recording || _state == UiState.Reconnecting) ? _session.Device : _probeDevice;
+
     private GroupBox BuildChartGroup()
     {
         var group = new GroupBox { Text = "グラフ", Dock = DockStyle.Fill, Padding = new Padding(8) };
@@ -500,6 +601,7 @@ public sealed class MainForm : Form
             await _probeTransport.DisposeAsync();
             _probeTransport = null;
         }
+        _probeDevice = null;
 
         SaveSettings();
     }
@@ -561,8 +663,8 @@ public sealed class MainForm : Form
         {
             _probeTransport = CreateTransport();
             await _probeTransport.ConnectAsync(CancellationToken.None);
-            var device = new PmxDevice(_probeTransport);
-            var idn = await device.IdentifyAsync(CancellationToken.None);
+            _probeDevice = new PmxDevice(_probeTransport);
+            var idn = await _probeDevice.IdentifyAsync(CancellationToken.None);
 
             _lblDeviceInfo.Text = $"機器: {idn}";
             AppendEvent($"接続しました ({idn})");
@@ -576,6 +678,7 @@ public sealed class MainForm : Form
                 await _probeTransport.DisposeAsync();
                 _probeTransport = null;
             }
+            _probeDevice = null;
             ApplyUiState(UiState.Disconnected);
             MessageBox.Show(this, ex.Message, "接続エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
@@ -589,6 +692,7 @@ public sealed class MainForm : Form
             await _probeTransport.DisposeAsync();
             _probeTransport = null;
         }
+        _probeDevice = null;
         _lblDeviceInfo.Text = "機器: -";
         AppendEvent("切断しました");
         ApplyUiState(UiState.Disconnected);
@@ -639,6 +743,7 @@ public sealed class MainForm : Form
             await _probeTransport.DisposeAsync();
             _probeTransport = null;
         }
+        _probeDevice = null;
 
         ApplyUiState(UiState.Connecting);
 
@@ -847,6 +952,12 @@ public sealed class MainForm : Form
 
         _btnStart.Enabled = connected;
         _btnStop.Enabled = recording || reconnecting;
+
+        var deviceControlEnabled = connected || recording;
+        _numVoltageSet.Enabled = deviceControlEnabled;
+        _btnSetVoltage.Enabled = deviceControlEnabled;
+        _numCurrentSet.Enabled = deviceControlEnabled;
+        _btnSetCurrent.Enabled = deviceControlEnabled;
 
         switch (state)
         {

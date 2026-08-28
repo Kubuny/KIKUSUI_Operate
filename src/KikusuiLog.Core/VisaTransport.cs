@@ -89,6 +89,24 @@ public sealed class VisaTransport : IScpiTransport
         }, ct);
     }
 
+    public Task WriteAsync(string command, CancellationToken ct)
+    {
+        return Task.Run(() =>
+        {
+            if (!IsConnected)
+            {
+                throw new PmxIoException("機器に接続されていません。");
+            }
+
+            var payload = Encoding.ASCII.GetBytes(command + "\n");
+            var writeStatus = viWrite(_session, payload, payload.Length, out _);
+            if (writeStatus < VI_SUCCESS)
+            {
+                throw new PmxIoException($"USB 機器への送信に失敗しました (0x{unchecked((uint)writeStatus):X8})。");
+            }
+        }, ct);
+    }
+
     public Task DisconnectAsync()
     {
         if (_session != 0)

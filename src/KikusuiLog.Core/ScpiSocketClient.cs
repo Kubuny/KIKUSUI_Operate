@@ -51,25 +51,38 @@ public sealed class ScpiSocketClient : IScpiTransport
 
     public async Task<string> QueryAsync(string command, CancellationToken ct)
     {
+        using var timeoutCts = new CancellationTokenSource(IoTimeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+        await SendAsync(command, linkedCts.Token, ct).ConfigureAwait(false);
+        return await ReadLineAsync(linkedCts.Token, ct).ConfigureAwait(false);
+    }
+
+    public async Task WriteAsync(string command, CancellationToken ct)
+    {
+        using var timeoutCts = new CancellationTokenSource(IoTimeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+        await SendAsync(command, linkedCts.Token, ct).ConfigureAwait(false);
+    }
+
+    private async Task SendAsync(string command, CancellationToken timeoutToken, CancellationToken userToken)
+    {
         if (_stream is null || _client is null || !_client.Connected)
         {
             throw new PmxIoException("機器に接続されていません。");
         }
 
         var payload = Encoding.ASCII.GetBytes(command + "\n");
-        using var timeoutCts = new CancellationTokenSource(IoTimeout);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
         try
         {
-            await _stream.WriteAsync(payload, linkedCts.Token).ConfigureAwait(false);
+            await _stream.WriteAsync(payload, timeoutToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or SocketException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+        catch (Exception ex) when (ex is IOException or SocketException || (ex is OperationCanceledException && !userToken.IsCancellationRequested))
         {
             throw new PmxIoException($"{_host}:{_port} への送信に失敗しました。", ex);
         }
-
-        return await ReadLineAsync(linkedCts.Token, ct).ConfigureAwait(false);
     }
 
     private async Task<string> ReadLineAsync(CancellationToken timeoutToken, CancellationToken userToken)

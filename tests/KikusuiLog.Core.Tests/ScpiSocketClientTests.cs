@@ -35,6 +35,35 @@ public class ScpiSocketClientTests
     }
 
     [Fact]
+    public async Task Write_SendsCommand_WithoutWaitingForResponse()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        var serverTask = Task.Run(async () =>
+        {
+            using var server = await listener.AcceptTcpClientAsync();
+            using var stream = server.GetStream();
+            var buffer = new byte[1024];
+            var read = await stream.ReadAsync(buffer);
+            return Encoding.ASCII.GetString(buffer, 0, read);
+            // 応答は一切返さない（VOLT/CURR のような set コマンドの実際の挙動）
+        });
+
+        await using var client = new ScpiSocketClient("127.0.0.1", port);
+        await client.ConnectAsync(CancellationToken.None);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await client.WriteAsync("VOLT 12.000", CancellationToken.None);
+        sw.Stop();
+
+        var sent = await serverTask;
+        Assert.Equal("VOLT 12.000\n", sent);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), "WriteAsync は応答を待たずに即座に完了するべき");
+    }
+
+    [Fact]
     public async Task Query_HandlesMultipleSequentialResponses()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);

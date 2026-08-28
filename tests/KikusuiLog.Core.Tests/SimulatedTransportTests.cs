@@ -64,4 +64,37 @@ public class SimulatedTransportTests
         var transport = new SimulatedTransport();
         await Assert.ThrowsAsync<PmxIoException>(() => transport.QueryAsync("*IDN?", CancellationToken.None));
     }
+
+    [Fact]
+    public async Task SetVoltage_ShiftsSubsequentMeasurements()
+    {
+        var transport = new SimulatedTransport();
+        await transport.ConnectAsync(CancellationToken.None);
+
+        await transport.WriteAsync("VOLT 8.5", CancellationToken.None);
+        var resp = await transport.QueryAsync("MEAS:VOLT?", CancellationToken.None);
+        var v = ScpiResponseParser.ParseNr3(resp);
+
+        Assert.InRange(v, 8.3, 8.7);
+    }
+
+    [Fact]
+    public async Task SetCurrent_ShiftsSubsequentMeasurements()
+    {
+        var transport = new SimulatedTransport();
+        await transport.ConnectAsync(CancellationToken.None);
+
+        await transport.WriteAsync("CURR 3.2", CancellationToken.None);
+        var resp = await transport.QueryAsync("MEAS:CURR?", CancellationToken.None);
+        var i = ScpiResponseParser.ParseNr3(resp);
+
+        Assert.InRange(i, 3.1, 3.3);
+    }
+
+    [Fact]
+    public async Task WriteBeforeConnect_Throws()
+    {
+        var transport = new SimulatedTransport();
+        await Assert.ThrowsAsync<PmxIoException>(() => transport.WriteAsync("VOLT 5", CancellationToken.None));
+    }
 }

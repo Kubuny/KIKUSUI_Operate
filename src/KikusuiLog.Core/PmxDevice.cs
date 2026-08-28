@@ -1,7 +1,13 @@
+using System.Globalization;
+
 namespace KikusuiLog.Core;
 
 public sealed class PmxDevice
 {
+    /// <summary>PMX18-5A の定格上限。</summary>
+    public const double MaxVoltage = 18.0;
+    public const double MaxCurrent = 5.0;
+
     private readonly IScpiTransport _transport;
     private bool _compoundQueryChecked;
 
@@ -70,5 +76,19 @@ public sealed class PmxDevice
         var oper = ScpiResponseParser.ParseNr1(await _transport.QueryAsync("STAT:OPER:COND?", ct).ConfigureAwait(false));
         var ques = ScpiResponseParser.ParseNr1(await _transport.QueryAsync("STAT:QUES:COND?", ct).ConfigureAwait(false));
         return new DeviceStatus(oper, ques);
+    }
+
+    /// <summary>出力電圧を設定する（0〜<see cref="MaxVoltage"/> V にクランプ）。</summary>
+    public Task SetVoltageAsync(double volts, CancellationToken ct)
+    {
+        var clamped = Math.Clamp(volts, 0, MaxVoltage);
+        return _transport.WriteAsync($"VOLT {clamped.ToString("0.000", CultureInfo.InvariantCulture)}", ct);
+    }
+
+    /// <summary>出力電流を設定する（0〜<see cref="MaxCurrent"/> A にクランプ）。</summary>
+    public Task SetCurrentAsync(double amps, CancellationToken ct)
+    {
+        var clamped = Math.Clamp(amps, 0, MaxCurrent);
+        return _transport.WriteAsync($"CURR {clamped.ToString("0.0000", CultureInfo.InvariantCulture)}", ct);
     }
 }

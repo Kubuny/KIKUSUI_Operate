@@ -62,6 +62,9 @@ public sealed class LoggingSession
     public SessionState State { get; private set; } = SessionState.Idle;
     public string? CsvFilePath => _csvWriter?.FilePath;
 
+    /// <summary>記録中に接続されている機器。電圧・電流の設定変更などに使う。未接続時は null。</summary>
+    public PmxDevice? Device => _device;
+
     public async Task StartAsync(LoggingOptions options, CancellationToken ct = default)
     {
         if (_runTask is not null)

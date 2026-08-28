@@ -43,6 +43,12 @@ public sealed class FakeTransport : IScpiTransport
         return Task.FromResult(responder(command));
     }
 
+    public Task WriteAsync(string command, CancellationToken ct)
+    {
+        ReceivedCommands.Add(command);
+        return Task.CompletedTask;
+    }
+
     public Task DisconnectAsync()
     {
         DisconnectCallCount++;

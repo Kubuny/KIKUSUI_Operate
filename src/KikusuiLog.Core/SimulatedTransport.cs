@@ -9,6 +9,8 @@ public sealed class SimulatedTransport : IScpiTransport
     private readonly Random _rng = new(12345);
     private int _tick;
     private bool _connected;
+    private double _setVoltage = 12.0;
+    private double _setCurrent = 2.0;
 
     public bool IsConnected => _connected;
 
@@ -38,12 +40,33 @@ public sealed class SimulatedTransport : IScpiTransport
         return Task.FromResult(response);
     }
 
+    public Task WriteAsync(string command, CancellationToken ct)
+    {
+        if (!_connected)
+        {
+            throw new PmxIoException("機器に接続されていません。");
+        }
+
+        var trimmed = command.Trim();
+        if (trimmed.StartsWith("VOLT ", StringComparison.OrdinalIgnoreCase) &&
+            double.TryParse(trimmed[5..], NumberStyles.Float, CultureInfo.InvariantCulture, out var v))
+        {
+            _setVoltage = v;
+        }
+        else if (trimmed.StartsWith("CURR ", StringComparison.OrdinalIgnoreCase) &&
+            double.TryParse(trimmed[5..], NumberStyles.Float, CultureInfo.InvariantCulture, out var i))
+        {
+            _setCurrent = i;
+        }
+        return Task.CompletedTask;
+    }
+
     private double NextVoltage()
     {
         _tick++;
         var t = _tick * 0.1;
         var noise = (_rng.NextDouble() - 0.5) * 0.02;
-        return 12.0 + 0.5 * Math.Sin(t) + noise;
+        return _setVoltage + 0.02 * Math.Sin(t) + noise;
     }
 
     private double NextCurrent()
@@ -51,7 +74,7 @@ public sealed class SimulatedTransport : IScpiTransport
         _tick++;
         var t = _tick * 0.1;
         var noise = (_rng.NextDouble() - 0.5) * 0.01;
-        return 2.0 + 0.2 * Math.Sin(t * 0.7) + noise;
+        return _setCurrent + 0.01 * Math.Sin(t * 0.7) + noise;
     }
 
     private static string FormatNr3(double value) =>
