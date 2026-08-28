@@ -93,6 +93,18 @@ public sealed class VisaTransport : IScpiTransport
     {
         if (_session != 0)
         {
+            // USB(USBTMC-USB488) はセッションを開くと自動でリモート状態になり本体パネルが
+            // ロックされる。切断時に SYST:LOC を送ってパネル操作を即座に返却する（ベストエフォート）。
+            try
+            {
+                var payload = Encoding.ASCII.GetBytes("SYST:LOC\n");
+                viWrite(_session, payload, payload.Length, out _);
+            }
+            catch
+            {
+                // 既に機器が外れている等で失敗しても切断処理は継続する。
+            }
+
             viClose(_session);
             _session = 0;
         }
