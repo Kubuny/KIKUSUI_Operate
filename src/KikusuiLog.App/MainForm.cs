@@ -424,12 +424,13 @@ public sealed class MainForm : Form
         _btnSetCurrent.Click += BtnSetCurrent_Click;
         layout.Controls.Add(_btnSetCurrent);
 
-        var outputRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0, 4, 0, 0) };
-        outputRow.Controls.Add(new Label { Text = "出力", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
-        _btnOutputOn = new Button { Text = "出力 ON", Width = 90, Margin = new Padding(0, 1, 8, 1) };
+        var outputRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0, 6, 0, 0) };
+        outputRow.Controls.Add(new Label { Text = "出力", AutoSize = true, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Margin = new Padding(0, 14, 8, 0) });
+        var outputButtonFont = new Font("Segoe UI", 11f, FontStyle.Bold);
+        _btnOutputOn = new Button { Text = "出力 ON", Width = 150, Height = 44, Font = outputButtonFont, ForeColor = Color.FromArgb(20, 120, 20), Margin = new Padding(0, 1, 10, 1) };
         _btnOutputOn.Click += (_, _) => SetOutput(true);
         outputRow.Controls.Add(_btnOutputOn);
-        _btnOutputOff = new Button { Text = "出力 OFF", Width = 90, Margin = new Padding(0, 1, 0, 1) };
+        _btnOutputOff = new Button { Text = "出力 OFF", Width = 150, Height = 44, Font = outputButtonFont, ForeColor = Color.FromArgb(180, 20, 20), Margin = new Padding(0, 1, 0, 1) };
         _btnOutputOff.Click += (_, _) => SetOutput(false);
         outputRow.Controls.Add(_btnOutputOff);
 
