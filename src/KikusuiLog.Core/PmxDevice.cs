@@ -78,6 +78,14 @@ public sealed class PmxDevice
         return new DeviceStatus(oper, ques);
     }
 
+    /// <summary>現在の設定電圧・設定電流を読み出す。</summary>
+    public async Task<(double Voltage, double Current)> ReadSettingsAsync(CancellationToken ct)
+    {
+        var v = ScpiResponseParser.ParseNr3(await _transport.QueryAsync("VOLT?", ct).ConfigureAwait(false));
+        var i = ScpiResponseParser.ParseNr3(await _transport.QueryAsync("CURR?", ct).ConfigureAwait(false));
+        return (v, i);
+    }
+
     /// <summary>出力電圧を設定する（0〜<see cref="MaxVoltage"/> V にクランプ）。</summary>
     public Task SetVoltageAsync(double volts, CancellationToken ct)
     {

@@ -15,6 +15,7 @@ public sealed class AppSettings
     public bool WriteMetaComments { get; set; } = true;
     public bool WriteStatusColumns { get; set; } = true;
     public bool AutoReconnect { get; set; } = true;
+    public bool AutoMode { get; set; } = true;
     public bool ShowVoltage { get; set; } = true;
     public bool ShowCurrent { get; set; } = true;
     public int WindowX { get; set; } = -1;

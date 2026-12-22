@@ -52,6 +52,8 @@ public sealed class LoggingSession
     private CsvLogWriter? _csvWriter;
     private EventLogWriter? _eventWriter;
     private int _reconnectAttempt;
+    private SegmentTracker _tracker = new();
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _pendingMarkers = new();
 
     public event EventHandler<Sample>? SampleRecorded;
     public event EventHandler<string>? EventLogged;
@@ -61,6 +63,20 @@ public sealed class LoggingSession
     public long ErrorCount { get; private set; }
     public SessionState State { get; private set; } = SessionState.Idle;
     public string? CsvFilePath => _csvWriter?.FilePath;
+
+    /// <summary>記録開始からの積算エネルギー(J)。</summary>
+    public double TotalEnergyJoules => _tracker.TotalEnergyJoules;
+
+    /// <summary>次のサンプルにマーカー(区間の区切り)を付ける。記録中のみ有効。</summary>
+    public void AddMarker(string label)
+    {
+        if (_runTask is null || string.IsNullOrWhiteSpace(label))
+        {
+            return;
+        }
+
+        _pendingMarkers.Enqueue(label.Trim());
+    }
 
     /// <summary>記録中に接続されている機器。電圧・電流の設定変更などに使う。未接続時は null。</summary>
     public PmxDevice? Device => _device;
@@ -75,6 +91,8 @@ public sealed class LoggingSession
         RecordedRows = 0;
         ErrorCount = 0;
         _reconnectAttempt = 0;
+        _tracker = new SegmentTracker();
+        _pendingMarkers.Clear();
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = _cts.Token;
         var clock = options.Clock ?? (() => DateTimeOffset.Now);
@@ -171,13 +189,24 @@ public sealed class LoggingSession
                         lastStatusPoll = sw.Elapsed;
                     }
 
-                    var sample = new Sample(clock(), sw.Elapsed.TotalSeconds, v, i, lastStatus);
+                    var elapsed = sw.Elapsed.TotalSeconds;
+                    _pendingMarkers.TryDequeue(out var marker);
+                    marker ??= string.Empty;
+                    var energy = _tracker.Add(elapsed, v * i, marker);
+                    var sample = new Sample(clock(), elapsed, v, i, lastStatus, energy, marker);
                     _csvWriter!.WriteSample(sample);
                     RecordedRows++;
 
                     if (State != SessionState.Running)
                     {
                         SetState(SessionState.Running);
+                    }
+
+                    if (marker.Length > 0)
+                    {
+                        var markMsg = $"マーカー: {marker} (t={elapsed:F1}s)";
+                        RaiseEvent(markMsg);
+                        _eventWriter?.Log(markMsg, sample.Timestamp);
                     }
 
                     SampleRecorded?.Invoke(this, sample);
@@ -262,6 +291,7 @@ public sealed class LoggingSession
 
     private async Task DisposeResourcesAsync()
     {
+        WriteSummary();
         _csvWriter?.Dispose();
         _csvWriter = null;
         _eventWriter?.Dispose();
@@ -274,6 +304,31 @@ public sealed class LoggingSession
         }
 
         _device = null;
+    }
+
+    private void WriteSummary()
+    {
+        if (_csvWriter is null)
+        {
+            return;
+        }
+
+        var summary = _tracker.GetSummary();
+        if (summary.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var path = SummaryCsvWriter.GetSummaryPath(_csvWriter.FilePath);
+            SummaryCsvWriter.Write(path, summary);
+            RaiseEvent($"サマリ出力: {Path.GetFileName(path)} (積算 {_tracker.TotalEnergyJoules:F2} J)");
+        }
+        catch (IOException ex)
+        {
+            RaiseEvent($"サマリ出力に失敗: {ex.Message}");
+        }
     }
 
     private void SetState(SessionState state)

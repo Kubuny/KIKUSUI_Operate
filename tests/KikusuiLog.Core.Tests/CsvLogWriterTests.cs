@@ -65,7 +65,7 @@ public class CsvLogWriterTests : IDisposable
         }
 
         var lines = File.ReadAllLines(path, Encoding.UTF8);
-        Assert.Equal("timestamp,elapsed_s,voltage_V,current_A,power_W,mode,output,alarm", lines[0]);
+        Assert.Equal("timestamp,elapsed_s,voltage_V,current_A,power_W,mode,output,alarm,energy_J,energy_Wh,marker", lines[0]);
     }
 
     [Fact]

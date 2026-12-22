@@ -28,7 +28,7 @@ public sealed class MainForm : Form
     // --- ログ設定 ---
     private TextBox _txtOutputFolder = null!;
     private Button _btnBrowse = null!;
-    private TextBox _txtFilePrefix = null!;
+    private CheckBox _chkAutoMode = null!;
     private Label _lblFilePreview = null!;
     private ComboBox _cmbInterval = null!;
     private CheckBox _chkMetaComments = null!;
@@ -60,6 +60,8 @@ public sealed class MainForm : Form
     private Button _btnStart = null!;
     private Button _btnStop = null!;
     private Button _btnOpenFolder = null!;
+    private ComboBox _cmbMarker = null!;
+    private Button _btnMarker = null!;
 
     // --- イベント ---
     private ListBox _lstEvents = null!;
@@ -76,6 +78,12 @@ public sealed class MainForm : Form
 
     private readonly System.Windows.Forms.Timer _uiTimer;
     private readonly LoggingSession _session = new();
+    private readonly SimulatedTransport.State _demoState = new();
+    private readonly SemaphoreSlim _probeLock = new(1, 1);
+    private bool _polling;
+    private bool _autoStartArmed = true;
+    private bool _sawOutputOn;
+    private bool _stopping;
     private IScpiTransport? _probeTransport;
     private PmxDevice? _probeDevice;
     private AppSettings _settings = new();
@@ -273,7 +281,9 @@ public sealed class MainForm : Form
         _usbRow.Visible = IsUsbMode;
     }
 
-    private async void BtnUsbRefresh_Click(object? sender, EventArgs e)
+    private async void BtnUsbRefresh_Click(object? sender, EventArgs e) => await RefreshUsbAsync();
+
+    private async Task RefreshUsbAsync()
     {
         _btnUsbRefresh.Enabled = false;
         _btnUsbRefresh.Text = "検索中...";
@@ -319,14 +329,9 @@ public sealed class MainForm : Form
         layout.Controls.Add(_btnBrowse, 2, 0);
 
         layout.Controls.Add(new Label { Text = "ファイル名", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 4, 0) }, 0, 1);
-        var prefixPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.LeftToRight };
-        _txtFilePrefix = new TextBox { Width = 140 };
-        _txtFilePrefix.TextChanged += (_, _) => UpdateFilePreview();
-        _lblFilePreview = new Label { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(8, 5, 0, 0) };
-        prefixPanel.Controls.Add(_txtFilePrefix);
-        prefixPanel.Controls.Add(_lblFilePreview);
-        layout.Controls.Add(prefixPanel, 1, 1);
-        layout.SetColumnSpan(prefixPanel, 2);
+        _lblFilePreview = new Label { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(0, 6, 0, 0) };
+        layout.Controls.Add(_lblFilePreview, 1, 1);
+        layout.SetColumnSpan(_lblFilePreview, 2);
 
         var optionsPanel = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.LeftToRight };
         optionsPanel.Controls.Add(new Label { Text = "取得間隔", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
@@ -341,8 +346,19 @@ public sealed class MainForm : Form
         optionsPanel.Controls.Add(_chkMetaComments);
         optionsPanel.Controls.Add(_chkAutoReconnect);
 
+        _chkAutoMode = new CheckBox
+        {
+            Text = "自動モード（起動時に自動接続 / 出力ONで記録開始 / 出力OFFで記録停止）",
+            AutoSize = true,
+            Checked = true,
+            Dock = DockStyle.Top,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Padding = new Padding(0, 4, 0, 4),
+        };
+
         group.Controls.Add(optionsPanel);
         group.Controls.Add(layout);
+        group.Controls.Add(_chkAutoMode);
         return group;
     }
 
@@ -350,11 +366,13 @@ public sealed class MainForm : Form
     {
         var panel = new Panel { Dock = DockStyle.Top, Height = 90, Padding = new Padding(4) };
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1 };
-        for (var i = 0; i < 3; i++) layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 8));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 8));
 
-        var bigFont = new Font("Segoe UI", 20f, FontStyle.Bold);
+        var bigFont = new Font("Segoe UI", 18f, FontStyle.Bold);
         _lblVoltage = new Label { Text = "--.---- V", Font = bigFont, ForeColor = Color.FromArgb(0, 90, 200), TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, AutoEllipsis = true };
         _lblCurrent = new Label { Text = "--.---- A", Font = bigFont, ForeColor = Color.FromArgb(210, 40, 40), TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, AutoEllipsis = true };
         _lblPower = new Label { Text = "--.---- W", Font = bigFont, ForeColor = Color.FromArgb(30, 30, 30), TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, AutoEllipsis = true };
@@ -456,7 +474,7 @@ public sealed class MainForm : Form
 
         try
         {
-            await device.SetOutputAsync(on, CancellationToken.None);
+            await WithProbeLockAsync(() => device.SetOutputAsync(on, CancellationToken.None));
             AppendEvent(on ? "出力を ON にしました" : "出力を OFF にしました");
         }
         catch (PmxIoException ex)
@@ -474,7 +492,7 @@ public sealed class MainForm : Form
         var value = (double)_numVoltageSet.Value;
         try
         {
-            await device.SetVoltageAsync(value, CancellationToken.None);
+            await WithProbeLockAsync(() => device.SetVoltageAsync(value, CancellationToken.None));
             AppendEvent($"電圧を {value:0.000} V に設定しました");
         }
         catch (PmxIoException ex)
@@ -492,7 +510,7 @@ public sealed class MainForm : Form
         var value = (double)_numCurrentSet.Value;
         try
         {
-            await device.SetCurrentAsync(value, CancellationToken.None);
+            await WithProbeLockAsync(() => device.SetCurrentAsync(value, CancellationToken.None));
             AppendEvent($"電流を {value:0.0000} A に設定しました");
         }
         catch (PmxIoException ex)
@@ -544,6 +562,22 @@ public sealed class MainForm : Form
         panel.Controls.Add(_btnStart);
         panel.Controls.Add(_btnStop);
         panel.Controls.Add(_btnOpenFolder);
+
+        panel.Controls.Add(new Label { Text = "マーカー", AutoSize = true, Margin = new Padding(20, 9, 4, 0) });
+        _cmbMarker = new ComboBox { Width = 120, DropDownStyle = ComboBoxStyle.DropDown, Margin = new Padding(3, 6, 3, 3) };
+        _cmbMarker.Items.AddRange(new object[] { "待機", "生成開始", "生成終了" });
+        _cmbMarker.SelectedIndex = 1;
+        _btnMarker = new Button { Text = "挿入", Width = 60, Height = 32 };
+        _btnMarker.Click += (_, _) =>
+        {
+            var label = _cmbMarker.Text.Trim();
+            if (label.Length > 0)
+            {
+                _session.AddMarker(label);
+            }
+        };
+        panel.Controls.Add(_cmbMarker);
+        panel.Controls.Add(_btnMarker);
         return panel;
     }
 
@@ -597,7 +631,7 @@ public sealed class MainForm : Form
     // 起動 / 終了
     // ============================================================
 
-    private void MainForm_Load(object? sender, EventArgs e)
+    private async void MainForm_Load(object? sender, EventArgs e)
     {
         _settings = AppSettings.Load();
         _rbUsb.Checked = _settings.ConnectionMode != "LAN";
@@ -605,7 +639,7 @@ public sealed class MainForm : Form
         _txtHost.Text = _settings.Host;
         _numPort.Value = _settings.Port is >= 1 and <= 65535 ? _settings.Port : 5025;
         _txtOutputFolder.Text = _settings.OutputFolder;
-        _txtFilePrefix.Text = _settings.FilePrefix;
+        _chkAutoMode.Checked = _settings.AutoMode;
         _cmbInterval.Text = _settings.IntervalMs.ToString();
         _chkMetaComments.Checked = _settings.WriteMetaComments;
         _chkAutoReconnect.Checked = _settings.AutoReconnect;
@@ -635,7 +669,11 @@ public sealed class MainForm : Form
 
         if (IsUsbMode)
         {
-            BtnUsbRefresh_Click(this, EventArgs.Empty);
+            await RefreshUsbAsync();
+            if (_chkAutoMode.Checked && _cmbUsbDevice.Items.Count > 0 && !_chkDemoMode.Checked)
+            {
+                await ConnectProbeAsync(silent: true);
+            }
         }
     }
 
@@ -677,7 +715,7 @@ public sealed class MainForm : Form
         _settings.Host = _txtHost.Text.Trim();
         _settings.Port = (int)_numPort.Value;
         _settings.OutputFolder = _txtOutputFolder.Text.Trim();
-        _settings.FilePrefix = _txtFilePrefix.Text.Trim();
+        _settings.AutoMode = _chkAutoMode.Checked;
         _settings.IntervalMs = int.TryParse(_cmbInterval.Text, out var ms) ? ms : _settings.IntervalMs;
         _settings.WriteMetaComments = _chkMetaComments.Checked;
         _settings.AutoReconnect = _chkAutoReconnect.Checked;
@@ -715,7 +753,7 @@ public sealed class MainForm : Form
     {
         if (_chkDemoMode.Checked)
         {
-            return new SimulatedTransport();
+            return new SimulatedTransport(_demoState);
         }
         if (IsUsbMode)
         {
@@ -725,7 +763,7 @@ public sealed class MainForm : Form
         return new ScpiSocketClient(_txtHost.Text.Trim(), (int)_numPort.Value);
     }
 
-    private async Task<bool> ConnectProbeAsync()
+    private async Task<bool> ConnectProbeAsync(bool silent = false)
     {
         ApplyUiState(UiState.Connecting);
         try
@@ -737,6 +775,20 @@ public sealed class MainForm : Form
 
             _lblDeviceInfo.Text = $"機器: {idn}";
             AppendEvent($"接続しました ({idn})");
+
+            // 設定欄を機器の現在値に合わせる（0 V のまま「設定」を押して出力が落ちる事故を防ぐ）。
+            try
+            {
+                var (setV, setI) = await _probeDevice.ReadSettingsAsync(CancellationToken.None);
+                _numVoltageSet.Value = Math.Clamp((decimal)setV, _numVoltageSet.Minimum, _numVoltageSet.Maximum);
+                _numCurrentSet.Value = Math.Clamp((decimal)setI, _numCurrentSet.Minimum, _numCurrentSet.Maximum);
+            }
+            catch (Exception ex) when (ex is PmxIoException or PmxProtocolException)
+            {
+                AppendEvent("現在の設定値を読み出せませんでした。設定前に値を確認してください。");
+            }
+
+            _autoStartArmed = true;
             ApplyUiState(UiState.Connected);
             return true;
         }
@@ -749,7 +801,14 @@ public sealed class MainForm : Form
             }
             _probeDevice = null;
             ApplyUiState(UiState.Disconnected);
-            MessageBox.Show(this, ex.Message, "接続エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (silent)
+            {
+                AppendEvent($"自動接続に失敗しました: {ex.Message}");
+            }
+            else
+            {
+                MessageBox.Show(this, ex.Message, "接続エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
             return false;
         }
     }
@@ -796,13 +855,31 @@ public sealed class MainForm : Form
     // ログ開始 / 停止
     // ============================================================
 
-    private async void BtnStart_Click(object? sender, EventArgs e)
+    private async void BtnStart_Click(object? sender, EventArgs e) => await StartLoggingAsync(auto: false);
+
+    private async Task StartLoggingAsync(bool auto)
     {
-        if (!ValidateLoggingInputs(out var errors))
+        if (_state != UiState.Connected)
         {
-            MessageBox.Show(this, string.Join("\r\n", errors), "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+
+        if (!ValidateLoggingInputs(out var errors))
+        {
+            if (auto)
+            {
+                AppendEvent("自動記録を開始できません: " + string.Join(" / ", errors));
+            }
+            else
+            {
+                MessageBox.Show(this, string.Join("\r\n", errors), "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return;
+        }
+
+        // 確認用接続を使っている処理（定期確認・設定変更）が終わるのを待つ。
+        await _probeLock.WaitAsync();
+        _probeLock.Release();
 
         var isUsb = IsUsbMode && !_chkDemoMode.Checked;
 
@@ -822,7 +899,7 @@ public sealed class MainForm : Form
             Host = isUsb ? (string)_cmbUsbDevice.SelectedItem! : _txtHost.Text.Trim(),
             Port = isUsb ? 0 : (int)_numPort.Value,
             OutputFolder = _txtOutputFolder.Text.Trim(),
-            FilePrefix = _txtFilePrefix.Text.Trim(),
+            FilePrefix = string.IsNullOrWhiteSpace(_settings.FilePrefix) ? "pmx_log" : _settings.FilePrefix.Trim(),
             IntervalMs = intervalMs,
             WriteMetaComments = _chkMetaComments.Checked,
             AutoReconnect = _chkAutoReconnect.Checked,
@@ -833,6 +910,9 @@ public sealed class MainForm : Form
         _lstEvents.Items.Clear();
         _lblAlarm.Visible = false;
         _sessionStopwatch = Stopwatch.StartNew();
+        _sawOutputOn = false;
+        _stopping = false;
+        _autoStartArmed = false;
 
         try
         {
@@ -843,19 +923,33 @@ public sealed class MainForm : Form
         catch (Exception ex) when (ex is PmxIoException or PmxProtocolException or IOException or UnauthorizedAccessException)
         {
             AppendEvent($"記録開始に失敗しました: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "記録開始エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!auto)
+            {
+                MessageBox.Show(this, ex.Message, "記録開始エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
             ApplyUiState(UiState.Disconnected);
         }
     }
 
-    private async void BtnStop_Click(object? sender, EventArgs e)
+    private async void BtnStop_Click(object? sender, EventArgs e) => await StopLoggingAsync(auto: false);
+
+    private async Task StopLoggingAsync(bool auto)
     {
+        if (_stopping || (_state != UiState.Recording && _state != UiState.Reconnecting))
+        {
+            return;
+        }
+
+        _stopping = true;
+        // 手動停止のときは、出力が ON のままでも直後に自動再開しないよう、一度 OFF を見るまで待つ。
+        _autoStartArmed = auto;
         ApplyUiState(UiState.Connecting);
         await _session.StopAsync();
-        AppendEvent("記録を停止しました");
+        AppendEvent(auto ? "出力 OFF を検出したため記録を停止しました" : "記録を停止しました");
 
         // 「接続済み・停止中」の状態に戻すため、確認用接続を張り直す。
-        var reconnected = await ConnectProbeAsync();
+        var reconnected = await ConnectProbeAsync(silent: auto);
+        _autoStartArmed = auto;
         if (!reconnected)
         {
             ApplyUiState(UiState.Disconnected);
@@ -865,19 +959,6 @@ public sealed class MainForm : Form
     private bool ValidateLoggingInputs(out List<string> errors)
     {
         errors = new List<string>();
-
-        if (string.IsNullOrWhiteSpace(_txtFilePrefix.Text))
-        {
-            errors.Add("ファイル名を入力してください。");
-        }
-        else
-        {
-            var invalidChars = Path.GetInvalidFileNameChars();
-            if (_txtFilePrefix.Text.IndexOfAny(invalidChars) >= 0)
-            {
-                errors.Add("ファイル名に使用できない文字が含まれています（\\ / : * ? \" < > |）。");
-            }
-        }
 
         if (string.IsNullOrWhiteSpace(_txtOutputFolder.Text))
         {
@@ -957,9 +1038,18 @@ public sealed class MainForm : Form
 
         _chart.AddSample(sample.ElapsedSeconds, sample.Voltage, sample.Current);
 
+        if (sample.Status.IsOutputOn)
+        {
+            _sawOutputOn = true;
+        }
+        else if (_sawOutputOn && _chkAutoMode.Checked && !_stopping && _state == UiState.Recording)
+        {
+            _ = StopLoggingAsync(auto: true);
+        }
+
         _blinkOn = !_blinkOn;
         _statusRecDot.ForeColor = _blinkOn ? Color.Red : Color.FromArgb(255, 180, 180);
-        _statusRows.Text = $"{_session.RecordedRows} 行";
+        _statusRows.Text = $"{_session.RecordedRows} 行 / 積算 {sample.EnergyJoules:F2} J ({sample.EnergyWattHours:F4} Wh)";
         _statusErrors.Text = $"エラー {_session.ErrorCount}";
     }
 
@@ -979,8 +1069,77 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task WithProbeLockAsync(Func<Task> action)
+    {
+        await _probeLock.WaitAsync();
+        try
+        {
+            await action();
+        }
+        finally
+        {
+            _probeLock.Release();
+        }
+    }
+
+    /// <summary>未記録で接続中のとき、電圧・電流・出力状態を表示し、出力 ON を検出したら自動で記録を始める。</summary>
+    private async void PollProbeAsync()
+    {
+        if (_polling || _state != UiState.Connected || _probeDevice is null || !_probeLock.Wait(0))
+        {
+            return;
+        }
+
+        _polling = true;
+        var startNow = false;
+        try
+        {
+            var device = _probeDevice;
+            var (v, i) = await device.ReadMeasurementAsync(CancellationToken.None);
+            var st = await device.ReadStatusAsync(CancellationToken.None);
+            if (_state != UiState.Connected)
+            {
+                return;
+            }
+
+            _lblVoltage.Text = $"{v:F4} V";
+            _lblCurrent.Text = $"{i:F4} A";
+            _lblPower.Text = $"{v * i:F4} W";
+            _lblMode.Text = st.ModeText;
+            _lblMode.BackColor = st.IsCc ? Color.FromArgb(255, 210, 130) : st.IsCv ? Color.FromArgb(180, 220, 255) : Color.Gainsboro;
+            _lblOutput.Text = st.OutputText;
+            _lblOutput.BackColor = st.IsOutputOn ? Color.FromArgb(180, 235, 180) : Color.Gainsboro;
+
+            if (!st.IsOutputOn)
+            {
+                _autoStartArmed = true;
+            }
+            else if (_chkAutoMode.Checked && _autoStartArmed)
+            {
+                _autoStartArmed = false;
+                startNow = true;
+            }
+        }
+        catch (Exception ex) when (ex is PmxIoException or PmxProtocolException)
+        {
+            // 一時的な通信失敗は次の周期で再試行する。
+        }
+        finally
+        {
+            _polling = false;
+            _probeLock.Release();
+        }
+
+        if (startNow)
+        {
+            AppendEvent("出力 ON を検出したため記録を開始します");
+            await StartLoggingAsync(auto: true);
+        }
+    }
+
     private void UiTimer_Tick(object? sender, EventArgs e)
     {
+        PollProbeAsync();
         if (_sessionStopwatch is not null && (_state == UiState.Recording || _state == UiState.Reconnecting))
         {
             _statusElapsed.Text = $"経過 {_sessionStopwatch.Elapsed:hh\\:mm\\:ss}";
@@ -1014,13 +1173,14 @@ public sealed class MainForm : Form
         var settingsEnabled = disconnected || connected;
         _txtOutputFolder.Enabled = settingsEnabled;
         _btnBrowse.Enabled = settingsEnabled;
-        _txtFilePrefix.Enabled = settingsEnabled;
         _cmbInterval.Enabled = settingsEnabled;
         _chkMetaComments.Enabled = settingsEnabled;
         _chkAutoReconnect.Enabled = settingsEnabled;
 
         _btnStart.Enabled = connected;
         _btnStop.Enabled = recording || reconnecting;
+        _cmbMarker.Enabled = recording;
+        _btnMarker.Enabled = recording;
 
         var deviceControlEnabled = connected || recording;
         _numVoltageSet.Enabled = deviceControlEnabled;
@@ -1089,8 +1249,8 @@ public sealed class MainForm : Form
 
     private void UpdateFilePreview()
     {
-        var prefix = string.IsNullOrWhiteSpace(_txtFilePrefix.Text) ? "pmx_log" : _txtFilePrefix.Text.Trim();
-        _lblFilePreview.Text = $"→ {prefix}_{DateTime.Now:yyyyMMdd_HHmmss}.csv";
+        var prefix = string.IsNullOrWhiteSpace(_settings.FilePrefix) ? "pmx_log" : _settings.FilePrefix.Trim();
+        _lblFilePreview.Text = $"{prefix}_開始日時.csv（記録開始時刻から自動で付きます）";
     }
 
     private void ApplyChartWindow()

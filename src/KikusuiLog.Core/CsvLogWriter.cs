@@ -38,7 +38,7 @@ public sealed class CsvLogWriter : IDisposable
             _writer.WriteLine($"# Interval_ms: {intervalMs}");
         }
 
-        _writer.WriteLine("timestamp,elapsed_s,voltage_V,current_A,power_W,mode,output,alarm");
+        _writer.WriteLine("timestamp,elapsed_s,voltage_V,current_A,power_W,mode,output,alarm,energy_J,energy_Wh,marker");
         _writer.Flush();
     }
 
@@ -52,10 +52,23 @@ public sealed class CsvLogWriter : IDisposable
             sample.Power.ToString("F4", CultureInfo.InvariantCulture),
             sample.Status.ModeText,
             sample.Status.OutputText,
-            sample.Status.AlarmText);
+            sample.Status.AlarmText,
+            sample.EnergyJoules.ToString("F3", CultureInfo.InvariantCulture),
+            sample.EnergyWattHours.ToString("F6", CultureInfo.InvariantCulture),
+            Escape(sample.Marker));
 
         _writer.WriteLine(line);
         _writer.Flush();
+    }
+
+    public static string Escape(string value)
+    {
+        if (value.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0)
+        {
+            return value;
+        }
+
+        return "\"" + value.Replace("\"", "\"\"") + "\"";
     }
 
     public void Dispose()
